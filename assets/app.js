@@ -97,7 +97,7 @@
     unread: {},         // { peerId: number }  未读消息计数（好友或群）
     convTs: {},          // { convId: number }  会话“浮顶”时间戳；收到新消息或查看后设为 Date.now()，用于排序让它停留前置
     recallTimer: null,  // 定时刷新“撤回/删除”按钮的定时器
-    urlCache: {},       // file_path -> signed url
+    urlCache: loadSignCache(),       // file_path -> signed url（v316：启动时从 localStorage 注水）
     channel: null,
     deviceToken: null,  // 本机设备会话 token（持久在 localStorage）
     heartbeat: null,    // 心跳定时器
@@ -343,8 +343,33 @@
   /* v315：已知下载不到的 path（文件在迁移时没拉下来，storage 里只有元数据没有实体）。
    * 不记的话每个缺失头像都要白跑一趟签名+下载（经隧道各 ~2.4s），46 个就是几十秒。
    * 记下后直接走字母头像；用户重传成功时 dropAvatarCache 会清掉，允许重新加载。
+   * v317：649 个迁移丢失文件正式放弃追回，_badPath 落 localStorage（带时间戳，
+   * 7 天 TTL 过期重探一次，防把网络抖动误杀成永久缺失）。新会话/新设备不再重探。
    */
+  var BADPATH_KEY = 'chatapp_badpath_v1';
+  var BADPATH_TTL = 7 * 24 * 3600 * 1000;
   var _badPath = {};
+  (function loadBadPath() {
+    try {
+      var saved = JSON.parse(localStorage.getItem(BADPATH_KEY) || '{}');
+      var now = Date.now();
+      for (var p in saved) {
+        if (now - saved[p] < BADPATH_TTL) _badPath[p] = saved[p];
+      }
+    } catch (e) {}
+  })();
+  function saveBadPath() {
+    try { localStorage.setItem(BADPATH_KEY, JSON.stringify(_badPath)); } catch (e) {}
+  }
+  function markBadPath(path) {
+    _badPath[path] = Date.now();
+    saveBadPath();
+  }
+  function unmarkBadPath(path) {
+    if (!(path in _badPath)) return;
+    delete _badPath[path];
+    saveBadPath();
+  }
 
   function pumpImg() {
     while (_imgActive < IMG_CONCURRENCY && _imgQueue.length) {
@@ -374,7 +399,7 @@
     im.onerror = function () {
       if (settled) return;
       settled = true; clearTimeout(timer);
-      _badPath[it.path] = true;        // 文件缺失/损坏，本次会话内不再重试
+      markBadPath(it.path);            // 文件缺失/损坏，7 天内（含跨会话）不再重试
       _imgActive--; pumpImg();
       it.onFail();
     };
@@ -396,10 +421,11 @@
   // 头像被用户更换 / 删除后清掉缓存，避免一直显示旧图。
   // v315：同时清掉 _badPath —— 迁移后大量 avatar_path 在 storage 里只有元数据没有实体，
   // 第一次加载失败就被记进 _badPath 走字母头像；用户重新传图后必须解禁，否则永远不显示。
+  // v317：_badPath 已持久化，解禁同步写回 localStorage。
   function dropAvatarCache(path) {
     if (!path) return;
     delete _avatarImgCache[path];
-    delete _badPath[path];
+    unmarkBadPath(path);
   }
 
   /* 统一渲染头像：有自定义头像图则显示图片，否则显示首字母色块 */
@@ -1867,7 +1893,7 @@
       state.presenceChannel = null;
     }
     state.uid = null; state.profile = null; state.friends = [];
-    state.incoming = []; state.active = null; state.chatVisible = false; state.unread = {}; state.urlCache = {};
+    state.incoming = []; state.active = null; state.chatVisible = false; state.unread = {}; state.urlCache = loadSignCache();
     // v308：换账号时清空已读游标相关的本地缓存，避免上一个账号的 seenTs 误判新账号的消息
     state.seenTsByPeer = {}; state.leftSeenTs = {};
     $('app-view').hidden = true;
@@ -9270,10 +9296,48 @@
    * 头像要么迟迟不出现、要么整批超时失败（表现为「头像不加载」）。
    * 这里把同一批（40ms 内）到达的 path 合并成一次 createSignedUrls 批量请求。
    */
+  // v316：签名 URL 本地持久化（免费降延迟）
+  // 签名 URL TTL 3600s，但原实现只存内存，每次刷新页面都重新签名（经隧道 ~2.4s/批）。
+  // 这里把 urlCache 落 localStorage（TTL 3000s，留余量防服务端过期），回头客刷新时
+  // 整批签名往返直接消失。v317：_badPath 也已持久化（7 天 TTL）——649 个缺失
+  // 文件正式放弃追回，不再需要每次会话重探。
+  var SIGN_CACHE_KEY = 'chatapp_sign_cache_v1';
+  var SIGN_CACHE_TTL = 3000; // 秒，< 3600 服务端 TTL
+  var _signSaveTimer = null;
+
+  function loadSignCache() {
+    try {
+      var raw = localStorage.getItem(SIGN_CACHE_KEY);
+      if (!raw) return {};
+      var obj = JSON.parse(raw), now = Math.floor(Date.now() / 1000), out = {};
+      for (var k in obj) {
+        if (obj.hasOwnProperty(k) && obj[k] && obj[k].e && (now - obj[k].e) < SIGN_CACHE_TTL && obj[k].u) {
+          out[k] = obj[k].u;
+        }
+      }
+      return out;
+    } catch (e) { return {}; }
+  }
+
+  function saveSignCache() {
+    try {
+      var now = Math.floor(Date.now() / 1000), obj = {};
+      for (var k in state.urlCache) {
+        if (state.urlCache.hasOwnProperty(k) && state.urlCache[k]) obj[k] = { e: now, u: state.urlCache[k] };
+      }
+      localStorage.setItem(SIGN_CACHE_KEY, JSON.stringify(obj));
+    } catch (e) {}
+  }
+
+  function scheduleSignSave() {
+    if (_signSaveTimer) return;
+    _signSaveTimer = setTimeout(function () { _signSaveTimer = null; saveSignCache(); }, 200);
+  }
+
   var _signQueue = [], _signWaiters = {}, _signTimer = null, _signBusy = false;
 
   function doneSign(p, url) {
-    if (url) state.urlCache[p] = url;
+    if (url) { state.urlCache[p] = url; scheduleSignSave(); }
     var ws = _signWaiters[p] || [];
     delete _signWaiters[p];
     for (var i = 0; i < ws.length; i++) { try { ws[i](url || null); } catch (e) {} }
