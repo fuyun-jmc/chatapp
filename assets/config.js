@@ -35,10 +35,11 @@
     // 若注册时提示 "Email address is invalid"，把它换成 example.com 再试。
     EMAIL_DOMAIN: 'chatapp.local',
 
-    // 单个文件大小上限（MB）
+    // 单个文件大小上限（MB）—— 与 worker MAX_UPLOAD=10MB 对齐，超大文件前端提前拦截，
+    // 不会传到后端触发 413。D1 blob 分块存储下不宜超过 10MB。
     MAX_IMAGE_MB: 10,
-    MAX_VIDEO_MB: 50,
-    MAX_FILE_MB: 20,
+    MAX_VIDEO_MB: 10,
+    MAX_FILE_MB: 10,
 
     // 每次进入会话加载的历史消息条数
     HISTORY_LIMIT: 300
