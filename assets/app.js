@@ -4,7 +4,7 @@
  * ============================================================ */
 (function () {
   'use strict';
-  console.log('[chatapp] app.js build v318 loaded');
+  console.log('[chatapp] app.js build v319 loaded');
 
   var CFG = window.CHAT_CONFIG || {};
   var PHONE_RE = /^1[3-9]\d{9}$/;
@@ -4465,8 +4465,12 @@
     }
 
     // 异常状态标注（被删除本端 / 命中违禁词）——GM 仍可看到正文，仅追加提示
-    if (m.deleted_by && m.deleted_by.length) {
-      wrap.appendChild(el('div', 'gm-chat-note warn', '已被 ' + m.deleted_by.length + ' 人删除（本端删除，GM 仍可见）'));
+    // deleted_by 在 D1 里是 TEXT，RPC 返回原始字符串（如 "[]"），需先解析成数组再取 length，
+    // 否则 "[]".length===2 会误报「已被 2 人删除」。
+    var _del = m.deleted_by;
+    if (typeof _del === 'string') { try { _del = JSON.parse(_del); } catch (e) { _del = []; } }
+    if (_del && _del.length) {
+      wrap.appendChild(el('div', 'gm-chat-note warn', '已被 ' + _del.length + ' 人删除（本端删除，GM 仍可见）'));
     }
     if (m.hidden_forbidden) {
       wrap.appendChild(el('div', 'gm-chat-note danger', '命中违禁词（已对普通用户隐藏，GM 仍可见）'));
@@ -9182,7 +9186,7 @@
       if (withinRecall) {
         var rb = el('button', 'recall-btn', '撤回');
         rb.type = 'button';
-        rb.onclick = function () { recallMessage(m.id); };
+        rb.onclick = function () { recallMessage(m); };
         actions.appendChild(rb);
       } else {
         var db = el('button', 'del-btn', '删除');
@@ -9223,7 +9227,8 @@
     });
   }
 
-  function recallMessage(id) {
+  function recallMessage(m) {
+    var id = m && m.id;
     var box = $('messages');
     var old = box.querySelector('[data-id="' + id + '"]');
     // 撤回前快照原文（仅纯文本消息支持「重新编辑」），存入内存缓存供 1 分钟内取回
@@ -9233,8 +9238,16 @@
       var _txt = snapNode.textContent || '';
       if (_txt) state.recalledEdit[id] = { content: _txt, ts: Date.now() };
     }
+    // 把撤回前的正文/媒体存到 recalled_* 列，供 GM 后台查看（普通用户 REST 会被 worker 剔除这些列）
+    var archive = { recalled: true, content: null, file_path: null, file_name: null, file_size: null };
+    if (m) {
+      if (m.content != null) archive.recalled_content = m.content;
+      if (m.file_path) archive.recalled_file_path = m.file_path;
+      if (m.file_name) archive.recalled_file_name = m.file_name;
+      if (m.file_size != null) archive.recalled_file_size = m.file_size;
+    }
     sb.from('messages')
-      .update({ recalled: true, content: null, file_path: null, file_name: null, file_size: null })
+      .update(archive)
       .eq('id', id)
       .then(function (r) {
         if (r.error) throw r.error;
