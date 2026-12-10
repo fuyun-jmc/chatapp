@@ -10,7 +10,10 @@
  * ============================================================ */
 
 (function () {
-  var API_FALLBACK = 'https://api.fuyunchat.top';
+  // v320：api.fuyunchat.top 的 DNS A 记录曾丢失，导致 GitHub Pages 站（走 api 子域）
+  // 登录/上传全部 Failed to fetch。统一改用一直稳定的 chat.fuyunchat.top
+  // ——两者是同一个 Worker，行为完全一致，跨域 CORS 已放行；api 子域留作备用。
+  var API_FALLBACK = 'https://chat.fuyunchat.top';
   var host = (window.location.hostname || '').toLowerCase();
 
   // 站点跑在自己的域名下时用同源（零跨域、无预检开销）；GitHub Pages 用固定 API 域名。
